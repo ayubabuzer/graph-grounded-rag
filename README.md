@@ -184,10 +184,4 @@ so generated queries cannot mutate data. See `retriever/graph_retriever.py`.
 
 ---
 
-## License
-
-MIT — see `[LICENSE](LICENSE)`.
-
----
-
 *Public, reproducible proof-of-concept demonstrating knowledge-graph-augmented LLM reasoning with LangChain and Neo4j. Some code in this repository was generated with AI assistance and reviewed by the author.*
