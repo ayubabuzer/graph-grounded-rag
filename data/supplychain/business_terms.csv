@@ -1,0 +1,5 @@
+name,definition,owner,maps_to
+Single Point of Failure,"A supplier whose disruption would halt one or more products with no qualified alternative.",Risk,Supplier
+Tier-2 Supplier,"A supplier that supplies another supplier rather than the manufacturer directly.",Procurement,Supplier
+Customer Exposure,"The set of customers whose purchased products depend on a given supplier or country.",Risk,SOLD_TO
+Supply Risk,"Likelihood that a supplier fails to deliver on contractual obligations.",Risk,Contract

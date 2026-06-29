@@ -1,0 +1,6 @@
+supplier_id,depends_on_id,relationship
+S4,S5,sources_chips_from
+S2,S6,sources_copper_from
+S1,S6,sources_copper_from
+S4,S8,sources_connectors_from
+S2,S8,sources_connectors_from

@@ -1,0 +1,9 @@
+id,name,country,tier,criticality
+S1,Global Metals Ltd,United Kingdom,1,high
+S2,Asia Components Co,China,1,high
+S3,Baltic Plastics OY,Finland,2,medium
+S4,Rhine Electronics GmbH,Germany,1,high
+S5,Shenzhen Microchips Inc,China,2,high
+S6,Andes Copper Mining,Chile,3,medium
+S7,Nordic Logistics AB,Sweden,1,low
+S8,Gulf Polymers LLC,United Arab Emirates,2,medium

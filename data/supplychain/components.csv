@@ -1,0 +1,9 @@
+id,name,material
+C1,Steel Bolt,steel
+C2,Control Circuit Board,electronics
+C3,Microcontroller Unit,silicon
+C4,Polymer Casing,plastic
+C5,Copper Wiring,copper
+C6,Lithium Cell,lithium
+C7,Power Connector,plastic
+C8,Sensor Module,electronics
