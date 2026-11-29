@@ -1,4 +1,7 @@
-"""Human-in-the-loop evaluation for Graph-Grounded RAG.
+"""Historical no-context evaluation (not a fair enterprise-context comparison).
+Use evaluation.evaluate for the V2 benchmark.
+
+Human-in-the-loop evaluation for Graph-Grounded RAG.
 
 Evaluation is deliberately kept to a single, honest format: an LLM generates a
 small, data-grounded question set, every question is answered twice — with the

@@ -1,187 +1,108 @@
-# Graph-Grounded RAG: Knowledge-Graph-Augmented LLM for Enterprise Intelligence
+# Enterprise Knowledge Layer
 
-> Ask business questions in plain English. **LangChain** turns each question into a **Cypher** query over a **Neo4j** knowledge graph, runs it, and grounds an **LLM** on the rows it returns — so answers are accurate, explainable and traceable to the exact query that produced them.
+**Same enterprise data. Same LLM. Different context.**
 
-This is a compact, production-shaped proof-of-concept for **Graph-Grounded RAG**: retrieval-augmented generation where the retriever is a graph database queried with LLM-generated Cypher (text-to-Cypher), instead of a vector store of flat text chunks.
+Can a knowledge graph make an enterprise AI system more knowledgeable, context-aware and explainable without retraining its model?
 
-A generic **supply-chain** dataset is the worked example, but nothing in the code is specific to it — point the same pipeline at any Neo4j graph and it works, because the Cypher is generated from the live schema.
+This small proof of concept connects synthetic supply-chain records and business definitions in Neo4j. It compares four ways of supplying enterprise knowledge to an LLM rather than comparing a graph against a model that has no enterprise data.
 
----
-
-## Why a graph instead of vanilla RAG?
-
-Classic vector RAG retrieves isolated text chunks. It is fine for single-hop lookups but struggles the moment a question needs to **join facts across relationships** — e.g. *"which customers are exposed to high-risk suppliers through shared components?"* That answer lives in no single chunk.
-
-A **knowledge graph** encodes those relationships explicitly. Graph-Grounded RAG asks the LLM to write a Cypher query against the schema, retrieves the exact sub-graph the question needs, and answers from it. Every answer carries the **generated Cypher** and the **rows** it returned, so it is auditable end to end.
-
----
-
-## How it works
-
-The pipeline has two phases — **build** the graph from structured data, then
-**query** it with an LLM:
-
-```
-BUILD (once)                          QUERY (per question)
-────────────                          ───────────────────
-data/supplychain/*.csv                question (plain English)
-  (entity + junction tables)            │
-        │  ingestion/generate_graph.py  ▼
-        │  (ETL: parameterised Cypher)  LangChain GraphCypherQAChain
-        ▼                                 • reads the live Neo4j schema
-   Neo4j knowledge graph  ───────────▶    • prompt engineering -> Cypher (text-to-Cypher)
-   (nodes + relationships)                • runs the Cypher against Neo4j
-                                          • LLM answers from the returned rows
-                                          │
-                                          ▼
-                                 answer + generated Cypher + rows (provenance)
+```mermaid
+flowchart LR
+    D[Same enterprise CSVs] --> C[Raw CSV]
+    D --> V[Semantic retrieval]
+    D --> S[SQLite / Text-to-SQL]
+    D --> G[Neo4j / Text-to-Cypher]
+    C --> A[Shared answer generator]
+    V --> A
+    S --> A
+    G --> A
+    A --> R[Answer and context]
+    G --> E[Retrieved relationship evidence]
 ```
 
-1. **Translate structured data → graph.** `ingestion/generate_graph.py` turns the
-  CSV tables into Neo4j nodes and relationships (the ETL step).
-2. **Apply the graph to the LLM.** For each question, a tuned Cypher-generation
-  prompt + the live schema let the LLM write Cypher (text-to-Cypher); the rows it
-   returns are what the LLM is allowed to answer from.
+## See the idea in three questions
 
-Graph-Grounded RAG architecture: build (ETL) phase loads CSV tables into Neo4j; query phase turns each question into Cypher and answers from the rows returned
+1. **Hidden dependency:** Which upstream suppliers are directly depended on by both Global Metals Ltd and Asia Components Co? The recorded common supplier is Andes Copper Mining.
+2. **Connected knowledge:** Which customers are potentially exposed to Andes Copper Mining through its own outputs or suppliers that depend on it within four supplier hops? Include direct supply and component paths. The dataset contains four potentially exposed customers under this definition.
+3. **Enterprise meaning:** Which suppliers meet our glossary definition of Critical Supplier, and why? The synthetic policy requires recorded high criticality **and** a high-risk contract. Asia Components Co and Shenzhen Microchips Inc meet it.
 
-The whole retriever is a thin wrapper around LangChain's `GraphCypherQAChain`
-(`retriever/graph_retriever.py`). There is no hand-written query routing — the LLM
-generates the Cypher from the schema, which is what makes the system generic.
+The figures and classifications above are reference answers derived from the CSV data, not measurements of model performance. Potential dependency exposure does not imply certain disruption or financial loss.
 
-### The knowledge-graph schema
+## Why a knowledge graph?
 
-The worked example models a supply chain — node labels (suppliers, products,
-components, contracts, customers, facilities, business terms) and the typed
-relationships connecting them:
+Neo4j can traverse explicit relationships rather than asking the answer model to reconstruct joins from raw records. For example:
 
-Knowledge-graph schema: node labels and the relationship types that connect them
+```text
+Global Metals Ltd --DEPENDS_ON--> Andes Copper Mining
+Asia Components Co --DEPENDS_ON--> Andes Copper Mining
+```
 
----
+A graph query can return these actual edges alongside its results. The LLM receives readable facts and relationship triples; internal element IDs are used only for evidence visualisation. The UI never invents evidence by searching for shortest paths after the query.
+
+Business definitions are stored as `BusinessTerm` nodes and retrieved from Neo4j. The other context providers receive the same definitions from the source CSV for a fair comparison. A definition does not automatically become an executable rule: the query generator and answer model must interpret it. The synthetic Critical Supplier policy uses existing recorded attributes, not an inferred risk score.
 
 ## Quickstart
 
-You need **Docker** (for Neo4j) and an **OpenAI API key**.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), Docker Compose, and obtain an OpenAI API key. Python 3.11 is the recommended version.
 
 ```bash
-git clone <your-fork-url> graph-grounded-rag
-cd graph-grounded-rag
-make install
-
-# 1. Start Neo4j locally (give it ~15-20s on first boot to become ready)
-make neo4j-up
-
-# 2. Configure credentials
+uv sync
 cp .env.example .env
-#   set OPENAI_API_KEY in .env (NEO4J_* defaults match docker-compose.yml)
-
-# 3. Translate the structured CSV dataset into the Neo4j graph (ETL step)
-#    (requires step 1 — if Neo4j is not up, make seed will tell you)
-make seed
-
-# 4. Ask questions in the terminal
-make demo                              # curated hero questions
-python demo.py --compare               # plain LLM vs Graph-Grounded RAG, side by side
-python demo.py --briefing              # deterministic graph summary
-python demo.py "Which customers are exposed to suppliers in China?"
-
-# 5. Launch the interactive UI
-make app
-
-# 6. (Optional) Generate a question set + both answers for you to judge
-make review
-# or: python -m evaluation.human_review --n 30
+# Edit .env and enter OPENAI_API_KEY.
+docker compose up -d
+# Once Neo4j is ready:
+uv run python -m ingestion.generate_graph
+uv run streamlit run app/streamlit_app.py
 ```
 
-The Makefile wraps the same commands (`make app` → `streamlit run app/streamlit_app.py`, etc.) — use it for day-to-day runs. The raw `python`/`streamlit` invocations above are kept where you need flags (`--compare`, `--n 30`) that `make` does not expose yet. Run `make help` for the full list.
+The uploaded V2 snapshot includes `pyproject.toml` and `.python-version` but no verified `uv.lock`: the editing environment could not reach the package registry. The first successful `uv sync` resolves and creates the lockfile locally. Commit it, then use `uv sync --locked` for reproducible runs. `requirements.legacy.txt` is retained only for historical reference, not the new installation instructions.
 
----
+Use a fresh, isolated **sample** Neo4j database. The loader merges records; it does not delete obsolete rows from a previously modified database. Never use this demo with sensitive enterprise data or privileged production credentials. Generated Cypher is checked with EXPLAIN and run in read access mode, but these checks are not a complete security boundary. The included Community Docker setup uses a demo administrator account; use database-enforced read-only permissions where supported. OpenAI receives the retrieved data and, for graph query generation, schema examples. Only synthetic data should be used here.
 
-## Evaluation (human-in-the-loop)
+### Explore the app
 
-Evaluation is deliberately kept to a single, honest format: an LLM generates a
-question set grounded **only** in the data, plus a human judge. There is no
-automatic scorer to game.
+- **Knowledge Graph:** inspect source records, definitions and the live graph.
+- **AI Comparison:** choose a business question and one or more context strategies. Inspect the exact context, generated query, answer, estimated tokens, latency and actual returned graph edges.
+- **Evaluation:** inspect the fixed benchmark and real recorded results, when available.
+
+## Four comparable context strategies
+
+| Strategy | Retrieval |
+|---|---|
+| Raw CSV | Full CSV records, including junction tables |
+| Semantic RAG | In-memory cosine search over embeddings of named records and relationships (top 12) |
+| Text-to-SQL | SQLite tables, generated read-only SQL, query results |
+| Neo4j KG | Generated read-only Cypher, query facts and explicit matched relationship evidence |
+
+All use one answer generator and model setting (`GRAPH_GROUNDED_RAG_LLM_MODEL`, default `gpt-4o`). SQL and Cypher also use the same model for query generation. The embedding model is `text-embedding-3-small`. No separate vector service is needed. Graph and SQL query generation can fail; failures are recorded, not silently turned into successful answers. Semantic search has an explicit top-k budget, whereas CSV receives all records; report this design choice when interpreting results.
+
+## Evaluate
 
 ```bash
-python -m evaluation.human_review --n 30
+uv run python -m evaluation.evaluate --limit 2  # small live smoke run
+uv run python -m evaluation.evaluate            # all 20 questions × 4 strategies
+uv run pytest -q                               # offline tests + configured live tests
 ```
 
-This:
+`evaluation/benchmark.json` contains 20 questions with expected values derived from the source records. The evaluation saves individual answers, context, queries, retrieval and generation timing, model-reported status, and exact match / set precision / recall / F1 to `evaluation/results/benchmark_run.json`. For unanswerable questions, correct abstention is required. Context token counts are estimates for the supplied context, not the full end-to-end bill; query and answer token usage are logged where provided. Embedding index construction is included in the first semantic retrieval's time; subsequent retrievals reuse it. Provider setup is excluded from per-question latency. Review the natural-language explanations and evidence paths manually; the automated score measures structured requested values and status, not claim-level faithfulness.
 
-1. **Generates** a realistic mix of questions from the actual data — single-hop,
-  multi-hop, and a few deliberately *unanswerable* ones (plausible questions about
-   facts that aren't in the dataset). The unanswerable ones let you check that each
-   "I don't know" is **legitimate** — i.e. the system abstained because the data
-   genuinely doesn't support an answer, not because it failed.
-2. **Answers each one twice** — with the knowledge graph (Graph-Grounded RAG) and without it
-  (the same model, no graph access).
-3. **Writes `evaluation/results/human_review.json`** with both answers, the
-  generated Cypher, the `category`, an `expectation`, and empty `your_verdict` /
-   `notes` fields for **you** to score (`correct` | `incorrect` | `partial`).
+No new live benchmark was run in the editing environment. The prior `sample_review.json` and `evaluation/human_review.py` are historical no-context comparisons, not evidence that Neo4j outperforms SQL or semantic retrieval. Publish actual results and limitations only after running and reviewing the new benchmark. A small benchmark is a demonstration, not a statistically conclusive general claim.
 
-A small, human-judged example run is committed at
-`[evaluation/results/sample_review.json](evaluation/results/sample_review.json)`
-(5 questions). It includes two multi-hop cases where Graph-Grounded RAG's grounded answer
-was actually **more complete than the auto-generated expectation** — caught during
-human review — and one *unanswerable* case where the system correctly abstains.
+## Code map
 
-Because the Cypher is generated live by the LLM, exact numbers vary slightly
-between runs; the consistent finding is that grounding the model in the graph
-sharply improves accuracy on **multi-hop** questions, where the answer must be
-assembled from multiple relationships.
+- `ingestion/generate_graph.py`: existing CSV-to-Neo4j loader with relationship-count checks.
+- `retriever/graph_retriever.py`: independent graph retrieval and evidence extraction.
+- `context/`: shared context contract, CSV, semantic and SQL providers, comparison runner.
+- `llm/answer_generator.py`: one answer model and prompt for all methods.
+- `llm/graph_grounded_rag.py`: compatibility wrapper for the original graph demo.
+- `evaluation/`: fixed benchmark, evaluator and historical review.
+- `app/streamlit_app.py`: three-view demonstration.
+- `tests/`: deterministic offline tests and optional live smoke tests.
 
----
+## Scope and limitations
 
-## Modules at a glance
+This is an experiment in using a knowledge graph as a reusable enterprise context layer, not a new GraphRAG algorithm or a production system. SQL can perform recursive joins; semantic retrieval may perform well; full CSV context may be sufficient on small datasets. Graph quality, query correctness and LLM interpretation all affect the result. A graph relationship is evidence from the source dataset, not proof of the truth of every LLM claim. The PoC is intentionally small so its assumptions, behaviour and trade-offs can be inspected.
 
-The project is small on purpose. Each piece does one thing:
+Original project and article: [graph-grounded-rag](https://github.com/ayubabuzer/graph-grounded-rag) · [Teaching LLMs Your Business](https://medium.com/@ayub.zer/teaching-llms-your-business-how-knowledge-graphs-boosted-multi-hop-reasoning-from-0-to-80-c82d28924309)
 
-
-| Path                               | What it does                                                                                                                                                                                                                                                  |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `config.py`                        | Loads the four required settings (`NEO4J_`*, `OPENAI_API_KEY`) from `.env`/env and fails fast if any are missing.                                                                                                                                             |
-| `data/supplychain/*.csv`           | **The data, as structured tables** — entity tables (suppliers, products, components, contracts, customers, facilities, business terms) and junction tables (produces, part_of, supplies, sold_to, …). **Swap these to load a different domain.**              |
-| `graph/schema.cypher`              | Neo4j constraints + indexes. Applied first by the loader.                                                                                                                                                                                                     |
-| `ingestion/generate_graph.py`      | **The ETL step.** Translates the CSV tables into graph nodes + relationships via parameterised Cypher (`UNWIND`). Declarative mapping; injection-safe.                                                                                                        |
-| `retriever/graph_retriever.py`     | **The core.** Thin wrapper around LangChain `GraphCypherQAChain`: reads the live schema, the LLM writes Cypher, runs it, returns the Cypher + rows + answer.                                                                                                  |
-| `llm/graph_grounded_rag.py`        | The public engine. Calls the retriever and packages everything into a `GraphGroundedRAGResponse` (answer, generated Cypher, rows, provenance, grounded flag, latency).                                                                                        |
-| `llm/baseline.py`                  | `VanillaLLM` — the same model with **no** graph access; the control used in the demo's compare mode and the evaluation.                                                                                                                                       |
-| `llm/briefing.py`                  | A deterministic graph summary built from a few fixed, known-good Cypher queries (a reliable demo opener).                                                                                                                                                     |
-| `evaluation/human_review.py`       | Generates a data-grounded question set (single-hop, multi-hop, and unanswerable), answers each with and without the graph, and writes `results/human_review.json` for a human to judge.                                                                       |
-| `app/streamlit_app.py`             | Interactive UI with four modes: **ask** (answer + the live graph, with the answer's route highlighted and a toggle back to the full graph), compare (same model ± graph), **data → graph** (CSV tables rendered as the live Neo4j graph), and graph briefing. |
-| `demo.py`                          | One-command terminal demo (`--compare`, `--briefing`, or a free-text question).                                                                                                                                                                               |
-| `tests/test_graph_grounded_rag.py` | Live smoke tests that auto-skip when credentials aren't set.                                                                                                                                                                                                  |
-
-
-The two things that matter most: `retriever/graph_retriever.py` (how retrieval
-works) and `data/supplychain/*.csv` + `ingestion/generate_graph.py` (the data and
-how it becomes a graph). Everything else is the engine, the no-graph control,
-human-review evaluation or UI.
-
----
-
-## Using your own data
-
-The pipeline is domain-agnostic:
-
-1. Replace the CSV tables in `data/supplychain/` with your own entity and junction
-  tables, update `graph/schema.cypher`, and adjust the `NODES`/`RELATIONSHIPS`
-   mapping in `ingestion/generate_graph.py` to match.
-2. Re-run `python -m ingestion.generate_graph`.
-
-No retriever code changes — the LLM generates Cypher from whatever schema is in
-Neo4j.
-
----
-
-## Security note
-
-The retriever uses LangChain's `GraphCypherQAChain` with
-`allow_dangerous_requests=True` because the LLM generates Cypher that runs against
-the database. For any real deployment, connect with a **read-only Neo4j user/role**
-so generated queries cannot mutate data. See `retriever/graph_retriever.py`.
-
----
-
-*Public, reproducible proof-of-concept demonstrating knowledge-graph-augmented LLM reasoning with LangChain and Neo4j. Some code in this repository was generated with AI assistance and reviewed by the author.*
+MIT licence.

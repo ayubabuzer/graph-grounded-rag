@@ -16,21 +16,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import get_settings
 
-pytestmark = pytest.mark.skipif(
-    not get_settings().configured,
-    reason="Set NEO4J_* and OPENAI_API_KEY (and seed Neo4j) to run the live tests.",
-)
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.skipif(
+        not get_settings().configured,
+        reason="Neo4j and OpenAI credentials required.",
+    ),
+]
 
 
 def _mentions(answer: str, names: list[str]) -> bool:
-    return any(n.lower() in answer.lower() for n in names)
+    return all(n.lower() in answer.lower() for n in names)
 
 
 def test_graph_grounded_rag_answers_a_known_question():
     from llm.graph_grounded_rag import GraphGroundedRAG
 
-    resp = GraphGroundedRAG().answer("Which suppliers are based in China?")
-    assert _mentions(resp.answer, ["Asia Components Co", "Shenzhen Microchips Inc"])
+    rag = GraphGroundedRAG()
+
+    try:
+        resp = rag.answer("Which suppliers are based in China?")
+
+        assert _mentions(
+            resp.answer,
+            ["Asia Components Co", "Shenzhen Microchips Inc"]
+        ), (
+            f"Cypher: {resp.cypher}\n"
+            f"Context: {resp.context}\n"
+            f"Answer: {resp.answer}"
+        )
+    finally:
+        rag.retriever.close()
 
 
 def test_graph_grounded_rag_returns_generated_cypher_and_rows():

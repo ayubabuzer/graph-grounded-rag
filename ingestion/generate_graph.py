@@ -87,13 +87,16 @@ def _load_relationships(graph, filename, a_label, a_col, rel, b_label, b_col, in
         for r in raw
     ]
     a_key, b_key = _key_column(a_label), _key_column(b_label)
-    graph.query(
+    result = graph.query(
         f"UNWIND $rows AS row "
         f"MATCH (a:{a_label} {{{a_key}: row.a}}), (b:{b_label} {{{b_key}: row.b}}) "
-        f"MERGE (a)-[r:{rel}]->(b) SET r += row.props",
+        f"MERGE (a)-[r:{rel}]->(b) SET r += row.props RETURN count(*) AS matched",
         {"rows": rows},
     )
-    return len(rows)
+    matched = result[0]["matched"] if result else 0
+    if matched != len(rows):
+        raise ValueError(f"{filename}: matched {matched} of {len(rows)} relationships")
+    return matched
 
 
 def main() -> int:

@@ -1,8 +1,7 @@
 """No-graph baseline — the SAME LLM as Graph-Grounded RAG, without graph access.
 
 This is the control in the demo's "compare" mode and the Streamlit compare view.
-Using the identical model on both sides makes the comparison fair: any difference
-is due to the knowledge graph, not a difference in model strength.
+Historical negative control only. It does not isolate the value of graph retrieval.
 """
 from __future__ import annotations
 

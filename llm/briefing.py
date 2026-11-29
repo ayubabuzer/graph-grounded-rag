@@ -47,7 +47,7 @@ def graph_briefing(graph) -> list[str]:
                         "RETURN c.name AS component, s.name AS sole_supplier "
                         "ORDER BY component")
     if spof:
-        lines.append("Single-source components (single points of failure): "
+        lines.append("Components with one recorded producer (potential single-source risk): "
                      + ", ".join(f"{r['component']} (only {r['sole_supplier']})"
                                  for r in spof))
 

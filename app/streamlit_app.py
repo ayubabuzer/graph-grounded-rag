@@ -1,57 +1,18 @@
-"""Graph-Grounded RAG Enterprise Intelligence — interactive demo.
-
-Run with:
-    streamlit run app/streamlit_app.py
-
-Modes:
-  - Ask Graph-Grounded RAG  : question -> generated Cypher -> grounded answer + rows
-  - Compare: same model     : the same question with and without the graph
-  - Data -> Graph           : structured CSV tables rendered as the live Neo4j graph
-  - Graph briefing          : a deterministic summary of the graph (always works)
-
-Requires NEO4J_* and OPENAI_API_KEY (see README).
-"""
+"""Three views: connected knowledge, context comparison and measured evaluation."""
 from __future__ import annotations
-
+import json
 import sys
 from pathlib import Path
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 import streamlit as st
+import streamlit.components.v1 as components
+from config import ROOT, RESULTS_DIR, get_settings
+from context.common import load_tables
+from context.compare import run_one
+from context.providers import CSVContext, SemanticContext, SQLContext
+from retriever.graph_retriever import GraphRetriever
+from llm.answer_generator import AnswerGenerator
 
-from config import ROOT, get_settings
-
-DATA_DIR = ROOT / "data" / "supplychain"
-
-HERO_QUESTIONS = [
-    "Which customers are exposed to high-risk suppliers?",
-    "Which products are affected if Asia Components Co fails?",
-    "What are the single points of failure in the supply chain?",
-    "Which customers are exposed to suppliers in China?",
-    "What is Customer Exposure?",
-    "Which suppliers are based in Japan?",  # grounded-abstention trap (no answer)
-]
-
-# Structured source tables: entity tables become nodes, junction tables become edges.
-DATA_TABLES = {
-    "Suppliers (entities)": "suppliers.csv",
-    "Products (entities)": "products.csv",
-    "Components (entities)": "components.csv",
-    "Contracts (entities)": "contracts.csv",
-    "Customers (entities)": "customers.csv",
-    "Facilities (entities)": "facilities.csv",
-    "Business terms (entities)": "business_terms.csv",
-    "PRODUCES (relationships)": "produces.csv",
-    "PART_OF / bill of materials (relationships)": "part_of.csv",
-    "SUPPLIES (relationships)": "supplies.csv",
-    "HAS_CONTRACT (relationships)": "has_contract.csv",
-    "SOLD_TO (relationships)": "sold_to.csv",
-    "DEPENDS_ON (relationships)": "depends_on.csv",
-    "OPERATES (relationships)": "operates.csv",
-}
-
-# One colour per node label, so the graph reads at a glance (Neo4j-Browser style).
 LABEL_COLORS = {
     "Supplier": "#E8743B",
     "Product": "#2C7FB8",
@@ -61,67 +22,6 @@ LABEL_COLORS = {
     "Facility": "#7F8C8D",
     "BusinessTerm": "#2C3E50",
 }
-
-
-@st.cache_data(show_spinner=False)
-def _fetch_graph_elements():
-    """Pull the whole (small) graph from Neo4j as node and edge rows."""
-    graph = get_engine().retriever.graph
-    nodes = graph.query(
-        "MATCH (n) RETURN elementId(n) AS id, labels(n)[0] AS label, "
-        "coalesce(n.name, n.id, '') AS name"
-    )
-    edges = graph.query(
-        "MATCH (a)-[r]->(b) RETURN elementId(r) AS id, elementId(a) AS source, "
-        "elementId(b) AS target, type(r) AS rel"
-    )
-    return nodes, edges
-
-
-@st.cache_data(show_spinner=False)
-def _answer(question: str):
-    """Answer a question (cached, so re-runs/toggles don't re-call the LLM)."""
-    return get_engine().answer(question)
-
-
-@st.cache_data(show_spinner=False)
-def _route_ids(question: str):
-    """Find the sub-graph behind an answer: the route the query traversed.
-
-    Provenance nodes = entities that appear in the returned rows. We also pull the
-    shortest connecting paths between them so the *intermediate* hops light up too,
-    not just the endpoints. Returns (node_ids, edge_ids) as lists (cache-friendly).
-    """
-    response = _answer(question)
-    names = {
-        v.strip()
-        for row in (response.facts or [])
-        for v in row.values()
-        if isinstance(v, str) and v.strip()
-    }
-    if not names:
-        return [], []
-
-    graph = get_engine().retriever.graph
-    seeds = graph.query(
-        "MATCH (n) WHERE n.name IN $names OR n.id IN $names RETURN elementId(n) AS id",
-        {"names": list(names)},
-    )
-    seed_ids = [r["id"] for r in seeds]
-    hi_nodes, hi_edges = set(seed_ids), set()
-    if len(seed_ids) >= 2:
-        paths = graph.query(
-            "MATCH (a) WHERE elementId(a) IN $ids "
-            "MATCH (b) WHERE elementId(b) IN $ids AND elementId(a) < elementId(b) "
-            "MATCH p = shortestPath((a)-[*..6]-(b)) "
-            "RETURN [n IN nodes(p) | elementId(n)] AS ns, "
-            "[r IN relationships(p) | elementId(r)] AS rs",
-            {"ids": seed_ids},
-        )
-        for row in paths:
-            hi_nodes.update(row["ns"])
-            hi_edges.update(row["rs"])
-    return list(hi_nodes), list(hi_edges)
 
 
 def _graph_html(node_rows, edge_rows, hi_nodes: set, hi_edges: set) -> str:
@@ -157,208 +57,127 @@ def _graph_html(node_rows, edge_rows, hi_nodes: set, hi_edges: set) -> str:
     return net.generate_html(notebook=False)
 
 
-@st.cache_resource
-def get_engine():
-    from llm.graph_grounded_rag import GraphGroundedRAG
-
-    return GraphGroundedRAG()
-
-
-@st.cache_resource
-def get_vanilla():
-    from llm.baseline import VanillaLLM
-
-    return VanillaLLM()
+HERO = [
+    "Which upstream suppliers are directly depended on by both Global Metals Ltd and Asia Components Co?",
+    "Which customers are potentially exposed to Andes Copper Mining through its own outputs or suppliers that depend on it within four supplier hops? Include direct supply and component paths.",
+    "Which suppliers meet our glossary definition of Critical Supplier, and why?",
+    "Which customers buy products directly supplied by a Critical Supplier (using our glossary definition) or containing components it produces? Exclude upstream dependencies.",
+]
 
 
-def _ask_view(question: str) -> None:
-    import streamlit.components.v1 as components
-
-    with st.spinner("Generating Cypher and querying the graph ..."):
-        response = _answer(question)
-
-    left, right = st.columns([3, 2])
+def graph_view():
+    st.subheader("From enterprise data to connected knowledge")
+    tables = load_tables()
+    left, right = st.columns([2, 3])
     with left:
-        st.subheader("Answer")
-        if not response.grounded:
-            st.warning("The graph query returned no rows — the model abstains "
-                       "instead of guessing.")
-        st.markdown(f"**{response.answer}**")
-        st.subheader("Retrieved graph facts")
-        if response.facts:
-            st.dataframe(response.facts, use_container_width=True)
-        else:
-            st.write("_No rows returned._")
+        name = st.selectbox("Source table", list(tables))
+        st.dataframe(tables[name], hide_index=True)
+        st.caption("Entity tables become nodes; junction tables become typed edges.")
     with right:
-        st.subheader("Generated Cypher")
-        st.code(response.cypher or "—", language="cypher")
-        st.caption(f"Latency: {response.latency_s:.2f}s")
-
-    st.divider()
-    head, ctrl = st.columns([3, 2])
-    with head:
-        st.subheader("Knowledge graph")
-    with ctrl:
-        show_route = st.toggle(
-            "Highlight the route", value=True,
-            help="On: highlight the sub-graph behind this answer. Off: full graph.",
-        )
-
-    node_rows, edge_rows = _fetch_graph_elements()
-    hi_nodes, hi_edges = set(), set()
-    if show_route:
-        ns, es = _route_ids(question)
-        hi_nodes, hi_edges = set(ns), set(es)
-        if hi_nodes:
-            st.caption("Highlighted nodes + orange edges = the route this answer "
-                       "was built from. Toggle off to see the full dataset.")
-        else:
-            st.caption("No specific entities to highlight for this answer — showing "
-                       "the full graph.")
-    else:
-        st.caption("Showing the full knowledge graph. Toggle on to trace this "
-                   "answer's route.")
-
-    html = _graph_html(node_rows, edge_rows, hi_nodes, hi_edges)
-    components.html(html, height=620, scrolling=False)
+        if st.button("Load live Neo4j graph"):
+            from retriever.graph_retriever import build_graph
+            try:
+                graph = build_graph()
+                nodes = graph.query("MATCH (n) RETURN elementId(n) AS id, labels(n)[0] AS label, coalesce(n.name,n.id,'') AS name")
+                edges = graph.query("MATCH (a)-[r]->(b) RETURN elementId(r) AS id, elementId(a) AS source, elementId(b) AS target, type(r) AS rel")
+                st.session_state["full_graph"] = (nodes, edges)
+                close = getattr(graph, "close", None)
+                if callable(close): close()
+            except Exception as exc:
+                st.error(str(exc))
+        if "full_graph" in st.session_state:
+            nodes, edges = st.session_state["full_graph"]
+            components.html(_graph_html(nodes, edges, set(), set()), height=620)
+            st.caption(f"{len(nodes)} nodes · {len(edges)} relationships")
+    st.markdown("**Business definitions**")
+    st.dataframe(tables["business_terms"], hide_index=True)
 
 
-def _compare_view(question: str) -> None:
-    engine, vanilla = get_engine(), get_vanilla()
-    model = get_settings().llm_model
-    left, right = st.columns(2)
-    with left:
-        st.subheader(f"{model} — no graph")
-        with st.spinner("Asking the model directly ..."):
-            st.markdown(vanilla.answer(question))
-        st.caption("Same model, no database access — answers from general knowledge only.")
-    with right:
-        st.subheader(f"{model} + knowledge graph")
-        with st.spinner("Generating Cypher and querying the graph ..."):
-            response = engine.answer(question)
-        if not response.grounded:
-            st.warning("No rows returned — Graph-Grounded RAG abstains.")
-        st.markdown(f"**{response.answer}**")
-        st.code(response.cypher or "—", language="cypher")
-
-
-def _briefing_view() -> None:
-    from llm.briefing import graph_briefing
-
-    engine = get_engine()
-    st.subheader("Graph briefing")
-    st.caption("A deterministic summary from fixed queries — always available.")
-    for line in graph_briefing(engine.retriever.graph):
-        st.markdown(f"- {line}")
-
-
-def _legend_html() -> str:
-    chips = [
-        f"<span style='background:{color};color:#fff;padding:2px 8px;"
-        f"border-radius:10px;margin-right:6px;font-size:0.8rem'>{label}</span>"
-        for label, color in LABEL_COLORS.items()
-    ]
-    return "<div style='line-height:2'>" + "".join(chips) + "</div>"
-
-
-def _graph_view() -> None:
-    import pandas as pd
-    import streamlit.components.v1 as components
-
-    st.subheader("From structured tables to a knowledge graph")
-    st.caption(
-        "The *same* data, two ways. On the left, the structured CSV source tables. "
-        "On the right, the live Neo4j knowledge graph the loader builds from them — "
-        "entity tables become **nodes**, junction tables become **relationships**."
-    )
-
-    route_q = st.selectbox(
-        "Highlight the route behind a question (optional)",
-        ["— show the full graph —"] + HERO_QUESTIONS,
-    )
-
-    node_rows, edge_rows = _fetch_graph_elements()
-    hi_nodes: set = set()
-    hi_edges: set = set()
-    if route_q != "— show the full graph —":
-        with st.spinner("Answering and tracing the route through the graph ..."):
-            response = _answer(route_q)
-            ns, es = _route_ids(route_q)
-        hi_nodes, hi_edges = set(ns), set(es)
-        if hi_nodes:
-            st.success(f"**Answer:** {response.answer}")
-            st.caption("The highlighted nodes and orange edges below are the "
-                       "sub-graph this answer was built from — the route the "
-                       "Cypher query traversed.")
-        else:
-            st.warning("No rows returned — nothing to highlight (the model "
-                       "abstains rather than guessing).")
-        if response.cypher:
-            st.code(response.cypher, language="cypher")
-
-    left, right = st.columns([2, 3], gap="large")
-    with left:
-        st.markdown("**Structured source data** &nbsp;`data/supplychain/`")
-        choice = st.selectbox("Pick a table", list(DATA_TABLES))
-        df = pd.read_csv(DATA_DIR / DATA_TABLES[choice])
-        st.dataframe(df, use_container_width=True, hide_index=True)
-        st.caption(f"{len(df)} rows. Entity tables → nodes; junction tables → edges.")
-        st.markdown("**Node types**", help="Colour coding used in the graph.")
-        st.markdown(_legend_html(), unsafe_allow_html=True)
-
-    with right:
-        st.markdown("**Live Neo4j knowledge graph**")
-        html = _graph_html(node_rows, edge_rows, hi_nodes, hi_edges)
-        components.html(html, height=620, scrolling=False)
-        st.caption(
-            f"{len(node_rows)} nodes · {len(edge_rows)} relationships. Drag a node "
-            "to explore; arrows show relationship direction."
-        )
-
-
-def main() -> None:
-    st.set_page_config(page_title="Graph-Grounded RAG Enterprise Intelligence", layout="wide")
-    st.title("Graph-Grounded RAG Enterprise Intelligence")
-    st.caption("LangChain turns each question into a Cypher query over a Neo4j "
-               "knowledge graph; answers are grounded in the rows it returns.")
-
-    settings = get_settings()
-    if not settings.configured:
-        st.error("Missing configuration. Set NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD "
-                 "and OPENAI_API_KEY in a .env file, then seed Neo4j with "
-                 "`python -m ingestion.generate_graph`. See the README.")
+def evidence_view(edges):
+    if not edges:
+        st.caption("No explicit path evidence returned. Scalar and glossary queries may not require paths.")
         return
+    nodes = {}
+    for edge in edges:
+        for side in ("source", "target"):
+            key = edge[side + "_id"]
+            nodes[key] = {"id": key, "name": str(edge[side]), "label": "Evidence"}
+    graph_edges = [{"id": e["edge_id"], "source": e["source_id"], "target": e["target_id"], "rel": e["relationship"]} for e in edges]
+    components.html(_graph_html(list(nodes.values()), graph_edges, set(nodes), {e["id"] for e in graph_edges}), height=620)
+    st.caption("Edges returned by the original Cypher query. This is retrieved evidence, not proof of every answer claim.")
 
-    with st.sidebar:
-        st.header("Mode")
-        mode = st.radio("View", ["Ask Graph-Grounded RAG", "Compare: same model \u00b1 graph",
-                                 "Data \u2192 Graph", "Graph briefing"])
-        st.write(f"**LLM:** `{settings.llm_model}`  |  **Graph:** Neo4j")
-        st.divider()
-        if mode in ("Ask Graph-Grounded RAG", "Compare: same model \u00b1 graph"):
-            st.subheader("Try a question")
-            for ex in HERO_QUESTIONS:
-                if st.button(ex, use_container_width=True):
-                    st.session_state["question"] = ex
 
-    if mode == "Graph briefing":
-        _briefing_view()
+def compare_view():
+    st.subheader("Same LLM. Different enterprise context.")
+    preset = st.selectbox("Business scenario", HERO + ["Custom question"])
+    question = st.text_area("Question", value="" if preset == "Custom question" else preset, key="question_" + str(HERO.index(preset) if preset in HERO else "custom"))
+    choices = st.multiselect("Context strategies", ["Raw CSV", "Semantic RAG", "Text-to-SQL", "Neo4j KG"], default=["Neo4j KG"])
+    if st.button("Run comparison", type="primary", disabled=not question.strip() or not choices):
+        results = []
+        with st.spinner("Retrieving enterprise knowledge and generating answers…"):
+            try:
+                generator = AnswerGenerator()
+                classes = {"Raw CSV": CSVContext, "Semantic RAG": SemanticContext, "Text-to-SQL": SQLContext, "Neo4j KG": GraphRetriever}
+                for name in choices:
+                    provider = None
+                    try:
+                        provider = classes[name]()
+                        results.append(run_one(provider, generator, question))
+                    except Exception as exc:
+                        results.append({"method":name,"question":question,"status":"error","error":str(exc)})
+                    finally:
+                        if provider is not None and hasattr(provider, "close"):
+                            provider.close()
+                st.session_state["comparison"] = results
+            except Exception as exc:
+                st.error(str(exc))
+    results = st.session_state.get("comparison", [])
+    if not results:
         return
+    st.caption("Results for: " + results[0]["question"])
+    for row, tab in zip(results, st.tabs([r["method"] for r in results])):
+        with tab:
+            if row["status"] == "error":
+                st.error(row.get("error", "Unknown error")); continue
+            st.markdown(row["answer"])
+            st.caption("Model-reported status: " + row["status"] + " (not independently verified)")
+            a,b = st.columns(2)
+            a.metric("Context tokens (estimated)", row.get("context_tokens") if row.get("context_tokens") is not None else "N/A")
+            b.metric("End-to-end latency", f'{row["latency_s"]:.2f}s')
+            with st.expander("Exact context sent to the answer model", expanded=True):
+                st.code(row["text"], language="text")
+            if row.get("query"):
+                with st.expander("Generated query"):
+                    st.code(row["query"], language="sql" if row["method"] == "Text-to-SQL" else "cypher")
+            if row["method"] == "Neo4j KG":
+                evidence_view(row.get("evidence", []))
 
-    if mode == "Data \u2192 Graph":
-        _graph_view()
+
+def evaluation_view():
+    st.subheader("Reproducible evaluation")
+    st.caption("20 fixed questions. Exact structured-answer scoring; explanations require human review.")
+    cases = json.loads((ROOT / "evaluation" / "benchmark.json").read_text())
+    with st.expander("Benchmark questions and expected answers"):
+        st.dataframe(cases)
+    file = RESULTS_DIR / "benchmark_run.json"
+    if not file.exists():
+        st.info("No new benchmark results yet. Run the command below; no illustrative metrics are shown as real results.")
+        st.code("uv run python -m evaluation.evaluate", language="bash")
         return
+    run = json.loads(file.read_text())
+    st.caption(f"Model: {run['model']} | {run['timestamp']}")
+    st.dataframe(run["summary"], hide_index=True)
+    with st.expander("Individual observations"):
+        st.dataframe([{k:r.get(k) for k in ("id","method","status","exact","recall","answer","expected_values","error")} for r in run["results"]])
 
-    question = st.text_input("Ask a business question:",
-                             value=st.session_state.get("question", HERO_QUESTIONS[0]))
-    if not question:
-        return
 
-    if mode == "Compare: same model \u00b1 graph":
-        _compare_view(question)
-    else:
-        _ask_view(question)
-
+def main():
+    st.set_page_config(page_title="Enterprise Knowledge Layer", layout="wide")
+    st.title("Enterprise Knowledge Layer")
+    st.caption("Facts · relationships · business meaning — supplied as context at inference time")
+    st.sidebar.write(f"Model: `{get_settings().llm_model}`")
+    view = st.sidebar.radio("Explore", ["Knowledge Graph", "AI Comparison", "Evaluation"])
+    {"Knowledge Graph":graph_view,"AI Comparison":compare_view,"Evaluation":evaluation_view}[view]()
 
 if __name__ == "__main__":
     main()

@@ -7,3 +7,8 @@ __pycache__/
 .DS_Store
 .pytest_cache/
 evaluation/results/human_review.json
+.venv/
+build/
+dist/
+
+evaluation/results/benchmark_run.json
