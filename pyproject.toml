@@ -1,17 +1,14 @@
 [project]
-name = "graph-grounded-rag"
-version = "0.2.0"
-description = "A small experiment in enterprise knowledge graphs as LLM context"
+name = "enterprise-brain"
+version = "0.3.0"
+description = "Connected business knowledge for enterprise AI"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
-    "langchain-neo4j>=0.4,<0.5",
-    "langchain-openai>=0.3,<0.4",
-    "neo4j>=5.14,<6",
-    "streamlit>=1.30,<2",
+    "neo4j>=5.20,<6",
+    "openai>=1.68,<3",
+    "streamlit>=1.40,<2",
     "pyvis>=0.3.2,<0.4",
-    "pandas>=2,<3",
-    "tiktoken>=0.7,<1",
 ]
 
 [dependency-groups]
@@ -23,4 +20,4 @@ package = false
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-markers = ["live: requires Neo4j and OpenAI credentials"]
+markers = ["live: requires a seeded local Neo4j database"]

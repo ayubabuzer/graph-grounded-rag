@@ -1,4 +1,4 @@
-"""Configuration for the enterprise context comparison PoC."""
+"""Configuration for Enterprise Brain."""
 from __future__ import annotations
 
 import os
@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-RESULTS_DIR = ROOT / "evaluation" / "results"
 
 
 def _load_dotenv() -> None:

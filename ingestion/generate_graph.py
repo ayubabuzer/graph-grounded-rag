@@ -18,7 +18,7 @@ from __future__ import annotations
 import csv
 import sys
 
-from config import ROOT, get_settings
+from config import ROOT
 
 DATA_DIR = ROOT / "data" / "supplychain"
 SCHEMA_FILE = ROOT / "graph" / "schema.cypher"
@@ -100,36 +100,14 @@ def _load_relationships(graph, filename, a_label, a_col, rel, b_label, b_col, in
 
 
 def main() -> int:
-    try:
-        settings = get_settings().require()
-    except RuntimeError as exc:
-        print(exc)
-        return 1
-
-    from langchain_neo4j import Neo4jGraph
-
-    graph = Neo4jGraph(
-        url=settings.neo4j_uri,
-        username=settings.neo4j_user,
-        password=settings.neo4j_password,
-    )
-
-    print("1/3  Applying schema (constraints + indexes) ...")
-    _apply_schema(graph)
-
-    print("2/3  Translating CSV entity tables -> nodes ...")
-    for filename, label, key, int_cols in NODES:
-        n = _load_nodes(graph, filename, label, key, int_cols)
-        print(f"       {label:<13} {n:>3} nodes   ({filename})")
-
-    print("3/3  Translating CSV junction tables -> relationships ...")
-    for spec in RELATIONSHIPS:
-        n = _load_relationships(graph, *spec)
-        print(f"       {spec[3]:<13} {n:>3} edges   ({spec[0]})")
-
-    graph.refresh_schema()
-    print("\nDone. CSV dataset translated into the Neo4j knowledge graph.\n")
-    print(graph.schema)
+    from knowledge.graph import Graph
+    with Graph() as graph:
+        _apply_schema(graph)
+        for spec in NODES:
+            print(spec[1], _load_nodes(graph, *spec))
+        for spec in RELATIONSHIPS:
+            print(spec[3], _load_relationships(graph, *spec))
+    print("Knowledge graph seeded. Existing unrelated records are not deleted.")
     return 0
 
 
