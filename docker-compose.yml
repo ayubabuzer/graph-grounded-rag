@@ -6,12 +6,11 @@ services:
     image: neo4j:5.20-community
     container_name: graph-grounded-rag-neo4j
     ports:
-      - "7474:7474"   # Neo4j Browser
-      - "7687:7687"   # Bolt
+      - "127.0.0.1:7474:7474"   # Neo4j Browser
+      - "127.0.0.1:7687:7687"   # Bolt
     environment:
       # Change this password and mirror it in your .env (NEO4J_PASSWORD).
       NEO4J_AUTH: neo4j/graph_grounded_rag_demo_pw
-      NEO4J_PLUGINS: '["apoc"]'
     volumes:
       - neo4j_data:/data
 

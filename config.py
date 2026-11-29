@@ -1,9 +1,4 @@
-"""Central configuration.
-
-The project uses LangChain's GraphCypherQAChain over a live Neo4j database with an
-OpenAI chat model. Both backends are required; the four settings below come from
-the environment (or a local .env file).
-"""
+"""Configuration for Enterprise Brain."""
 from __future__ import annotations
 
 import os
@@ -11,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-RESULTS_DIR = ROOT / "evaluation" / "results"
 
 
 def _load_dotenv() -> None:

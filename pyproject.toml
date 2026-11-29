@@ -1,0 +1,23 @@
+[project]
+name = "enterprise-brain"
+version = "0.3.0"
+description = "Connected business knowledge for enterprise AI"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "neo4j>=5.20,<6",
+    "openai>=1.68,<3",
+    "streamlit>=1.40,<2",
+    "pyvis>=0.3.2,<0.4",
+]
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["live: requires a seeded local Neo4j database"]
